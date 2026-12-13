@@ -11,6 +11,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080" # acesso local direto, sem HTTPS (localhost já é contexto seguro)
       - "7882:7882/udp" # mídia WebRTC: libere no firewall
+      - "7882:7882/tcp" # fallback ICE-TCP para redes que bloqueiam UDP
     volumes:
       - discordia-data:/data
     restart: unless-stopped

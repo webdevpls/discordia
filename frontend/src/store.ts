@@ -176,7 +176,18 @@ async function enter(user: User, groups: Group[]) {
   gateway?.close()
   gateway = new Gateway(getToken()!, onEvent, (connected) => {
     set({ connected })
-    if (!connected) endSession() // the server drops voice when the socket dies
+    clearTimeout(socketGrace)
+    // Audio and video don't go through the socket, so the call carries on: the
+    // server keeps it for 30s and the 'ready' after the reconnect takes it back.
+    // Past that the server has ended it, and we rejoin from scratch.
+    if (!connected && session) {
+      const s = session
+      socketGrace = window.setTimeout(() => {
+        if (session !== s || gateway?.connected) return
+        rememberCall()
+        endSession()
+      }, 28_000)
+    }
   })
   const last = recall()
   const g = groups.find((x) => x.id === last.groupId) ?? groups[0]
@@ -314,9 +325,12 @@ export function notifyTyping(channelId: number) {
 
 // ---------- voice ----------
 
-export async function joinVoice(ch: Channel) {
+/** fromResume: an automatic rejoin after a drop; any other join cancels a pending one. */
+export async function joinVoice(ch: Channel, fromResume = false) {
   const me = get().me
   if (!me || !gateway) return
+  resume = null
+  if (!fromResume) drops = []
   endSession()
   const s = new VoiceSession(ch.id, me.id, get().iceServers, (t, d) => gateway?.send(t, d), {
     onStream: (key, stream) => {
@@ -333,8 +347,21 @@ export async function joinVoice(ch: Channel) {
     },
   })
   s.onEnded = (src) => {
-    if (src === 'camera') patchVoice({ camera: false })
     if (src === 'screen') patchVoice({ screen: false })
+    if (src !== 'camera') return
+    patchVoice({ camera: false })
+    // The system ended the camera (iPhone Continuity Camera leaving, another app,
+    // a driver hiccup). Try once to bring it back instead of leaving it off.
+    if (Date.now() - lastCameraRetry < 10_000) return toast('A câmera foi desconectada')
+    lastCameraRetry = Date.now()
+    window.setTimeout(async () => {
+      if (session !== s || get().voice?.camera) return
+      try {
+        patchVoice({ camera: await s.toggleCamera() })
+      } catch {
+        toast('A câmera foi desconectada')
+      }
+    }, 1000)
   }
   session = s
   videoSent = null
@@ -374,7 +401,61 @@ function sendVideoWanted() {
 
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', sendVideoWanted)
 
+// ---------- staying in the call through network blips ----------
+
+/** The call to get back into after the connection dropped; null once rejoined or given up. */
+let resume: { channelId: number; groupId: number; muted: boolean; deafened: boolean; camera: boolean; screen: boolean } | null = null
+/** Set while a rejoin is in flight, so it doesn't chime like a normal join. */
+let rejoining = false
+/** When recent drops happened; 3 within 2 minutes means the network is too unstable to keep retrying. */
+let drops: number[] = []
+let lastCameraRetry = 0
+/** The session the server confirmed with 'voice.joined'. A 'voice.left' that arrives
+ * before that belongs to the previous call (leaving and rejoining the same channel quickly). */
+let confirmed: VoiceSession | null = null
+/** Ends the call if the socket stays down longer than the server keeps it. */
+let socketGrace: number | undefined
+
+if (typeof window !== 'undefined') window.addEventListener('online', () => session?.recoverNow())
+
+function rememberCall() {
+  const v = get().voice
+  if (!v) return
+  const now = Date.now()
+  drops = [...drops.filter((t) => now - t < 120_000), now]
+  if (drops.length > 3) {
+    resume = null
+    toast('A conexão está instável demais. Entre na chamada de novo quando melhorar.')
+    return
+  }
+  resume = { channelId: v.channelId, groupId: v.groupId, muted: v.muted, deafened: v.deafened, camera: v.camera, screen: v.screen }
+  toast('Conexão perdida. Voltando para a chamada…')
+}
+
+async function resumeCall() {
+  const r = resume
+  if (!r || !gateway || rejoining) return
+  if (!get().details[r.groupId]) await loadGroup(r.groupId).catch(() => {})
+  const ch = get().details[r.groupId]?.channels.find((c) => c.id === r.channelId)
+  if (!ch || resume !== r) {
+    if (resume === r) resume = null
+    return
+  }
+  rejoining = true
+  try {
+    await joinVoice(ch, true)
+  } finally {
+    rejoining = false
+  }
+  if (!session || session.channelId !== r.channelId) return
+  if (r.deafened) toggleDeafen()
+  else if (r.muted && get().voice?.hasMic && !get().voice?.muted) toggleMute()
+  if (r.camera) await toggleCamera()
+  if (r.screen) toast('De volta à chamada. Compartilhe a tela de novo se precisar.')
+}
+
 export function leaveVoice() {
+  resume = null
   if (!session) return
   if (!get().voice?.deafened) sounds.selfLeave()
   gateway?.send('voice.leave')
@@ -505,8 +586,27 @@ function onEvent(t: string, d: any) {
       const ch = s.activeChannelId
       if (ch && s.messages[ch]) void loadMessages(ch)
       set({ messages: ch && s.messages[ch] ? { [ch]: s.messages[ch] } : {} })
+      // Back on a new socket while still in the call: take it back on the server.
+      if (session) gateway?.send('voice.resume', { channel_id: session.channelId })
+      else if (resume) void resumeCall()
       break
     }
+    case 'voice.resumed':
+      if (session && session.channelId === d.channel_id) {
+        session.resync()
+        sendFlags()
+        videoSent = null
+        sendVideoWanted()
+      }
+      break
+    case 'voice.resume_failed':
+      // The server already ended it (socket down too long, or it restarted).
+      if (session?.channelId === d.channel_id) {
+        rememberCall()
+        endSession()
+        void resumeCall()
+      }
+      break
     case 'presence': {
       set({ online: { ...s.online, [d.user_id]: d.online } })
       break
@@ -566,15 +666,23 @@ function onEvent(t: string, d: any) {
     }
     case 'voice.joined':
       if (session?.channelId === d.channel_id) {
+        confirmed = session
         setSoundOutput(s.audioOutput)
-        sounds.selfJoin()
+        // A rejoin after a drop is quiet.
+        if (!rejoining) sounds.selfJoin()
       }
       break
     case 'voice.left':
-      if (session && session.channelId === d.channel_id) {
-        if (!s.voice?.deafened) sounds.selfLeave()
-        endSession()
-        if (d.reason) toast('Conexão de voz perdida')
+      if (session && session.channelId === d.channel_id && confirmed === session) {
+        if (d.reason) {
+          // The media connection failed but the socket is fine: rejoin right away.
+          rememberCall()
+          endSession()
+          window.setTimeout(() => void resumeCall(), 1000)
+        } else {
+          if (!s.voice?.deafened) sounds.selfLeave()
+          endSession()
+        }
       }
       break
     case 'rtc.pub.answer':

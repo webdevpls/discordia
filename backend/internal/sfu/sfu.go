@@ -13,7 +13,9 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
+	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -52,7 +54,7 @@ type VoiceUser struct {
 type Signal func(t string, d any)
 
 type Config struct {
-	UDPPort    int      // single UDP port shared by every PeerConnection
+	UDPPort    int      // single UDP port shared by every PeerConnection (also listened on TCP as a fallback)
 	PublicIPs  []string // announced instead of host IPs (servers behind NAT)
 	ICEServers []string // STUN/TURN urls handed to the browsers
 	SimLoss    float64  // dev only: fraction of forwarded packets to drop (tests weak-connection handling)
@@ -115,7 +117,20 @@ func New(cfg Config) (*SFU, error) {
 		return nil, fmt.Errorf("udp mux on :%d: %w", cfg.UDPPort, err)
 	}
 	se.SetICEUDPMux(mux)
-	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	networks := []webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6}
+	// ICE over TCP on the same port number: networks that drop or throttle UDP
+	// (some Wi-Fi, hotel and corporate networks) still get a path. Browsers only
+	// use it when UDP fails, so normal calls are unaffected.
+	if tcp, err := net.ListenTCP("tcp", &net.TCPAddr{Port: cfg.UDPPort}); err != nil {
+		log.Printf("sfu: ICE-TCP disabled: %v", err)
+	} else {
+		se.SetICETCPMux(webrtc.NewICETCPMux(nil, tcp, 64))
+		networks = append(networks, webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6)
+	}
+	se.SetNetworkTypes(networks)
+	// Give a dropped path time to come back (Wi-Fi roaming, a router hiccup) or the
+	// browser time to restart ICE before the call is torn down.
+	se.SetICETimeouts(5*time.Second, 40*time.Second, 2*time.Second)
 	if len(cfg.PublicIPs) > 0 {
 		se.SetNAT1To1IPs(cfg.PublicIPs, webrtc.ICECandidateTypeHost)
 	}
@@ -146,7 +161,6 @@ func (s *SFU) Join(groupID, channelID, userID int64, signal Signal) (*Participan
 	p := &Participant{
 		UserID:     userID,
 		sfu:        s,
-		signal:     signal,
 		midSources: map[string]Source{},
 		fwdByMid:   map[string]*forwarder{},
 		senders:    map[string]*webrtc.RTPSender{},
@@ -160,6 +174,7 @@ func (s *SFU) Join(groupID, channelID, userID int64, signal Signal) (*Participan
 		p.pub.Close()
 		return nil, err
 	}
+	p.SetSignal(signal)
 	p.wire()
 
 	s.mu.Lock()
@@ -346,7 +361,7 @@ type Participant struct {
 	UserID int64
 	room   *Room
 	sfu    *SFU
-	signal Signal
+	sig    atomic.Pointer[Signal]
 	pub    *webrtc.PeerConnection
 	sub    *webrtc.PeerConnection
 
@@ -360,6 +375,48 @@ type Participant struct {
 	videoWant   map[string]bool              // video keys the client shows; nil = all
 	negotiating bool
 	pending     bool
+	iceRestart  bool // next sub offer restarts ICE
+}
+
+// SetSignal points the participant's signalling at another websocket (the
+// browser reconnected while the media kept flowing).
+func (p *Participant) SetSignal(s Signal) { p.sig.Store(&s) }
+
+func (p *Participant) signal(t string, d any) {
+	if s := p.sig.Load(); s != nil {
+		(*s)(t, d)
+	}
+}
+
+// Resync re-sends what may have been lost while the websocket was down: a sub
+// offer still waiting for its answer, and keyframes for the videos.
+func (p *Participant) Resync() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	if p.negotiating {
+		if d := p.sub.LocalDescription(); d != nil {
+			p.signal("rtc.sub.offer", map[string]string{"sdp": d.SDP})
+		}
+	}
+	p.mu.Unlock()
+	for _, f := range p.room.tracksFor(p) {
+		f.requestKeyframe()
+	}
+}
+
+// RestartSubICE renegotiates the receiving connection with fresh ICE credentials,
+// when the browser sees it disconnected (network change, NAT rebinding).
+func (p *Participant) RestartSubICE() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.iceRestart = true
+	p.negotiateLocked()
 }
 
 func (p *Participant) Room() *Room { return p.room }
@@ -588,7 +645,8 @@ func (p *Participant) negotiateLocked() {
 	if len(p.sub.GetTransceivers()) == 0 {
 		return
 	}
-	offer, err := p.sub.CreateOffer(nil)
+	offer, err := p.sub.CreateOffer(&webrtc.OfferOptions{ICERestart: p.iceRestart})
+	p.iceRestart = false
 	if err != nil {
 		log.Printf("sfu: create offer: %v", err)
 		return

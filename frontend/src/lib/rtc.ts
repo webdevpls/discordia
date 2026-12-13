@@ -102,6 +102,8 @@ export class VoiceSession {
   private samples = 0
   private lastIn = { lost: 0, recv: 0 }
   private qualityTimer: number
+  private recoverTimer: number | undefined
+  private lastRestart = { pub: 0, sub: 0 }
 
   constructor(channelId: number, selfId: number, ice: RTCIceServer[], send: Send, ev: SessionEvents) {
     this.channelId = channelId
@@ -113,6 +115,7 @@ export class VoiceSession {
 
     this.pub = new RTCPeerConnection({ iceServers: ice })
     this.pub.onicecandidate = (e) => e.candidate && send('rtc.pub.candidate', e.candidate.toJSON())
+    this.pub.onconnectionstatechange = this.watch
     this.qualityTimer = window.setInterval(() => void this.sampleQuality(), 2000)
   }
 
@@ -347,6 +350,59 @@ export class VoiceSession {
     }
   }
 
+  // --- staying connected ---
+
+  /**
+   * When a media connection drops (Wi-Fi roaming, cable/Wi-Fi switch, NAT
+   * rebinding) it is restarted with fresh ICE after 2s, instead of waiting for
+   * it to fail for good and the server to end the call. Retries every 5s while
+   * it stays down.
+   */
+  private watch = () => {
+    if (this.closed) return
+    clearTimeout(this.recoverTimer)
+    if (this.down(this.pub) || this.down(this.sub)) this.recoverTimer = window.setTimeout(this.recover, 2000)
+  }
+
+  private down(pc: RTCPeerConnection | null) {
+    return !!pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
+  }
+
+  private recover = () => {
+    if (this.closed) return
+    const now = Date.now()
+    if (this.down(this.pub) && now - this.lastRestart.pub > 4000) {
+      this.lastRestart.pub = now
+      this.pub.restartIce()
+      void this.negotiatePub()
+    }
+    // The SFU offers on the receiving side, so it has to restart that one.
+    if (this.down(this.sub) && now - this.lastRestart.sub > 4000) {
+      this.lastRestart.sub = now
+      this.send('rtc.sub.restart')
+    }
+    if (this.down(this.pub) || this.down(this.sub)) this.recoverTimer = window.setTimeout(this.recover, 5000)
+  }
+
+  /** The network changed or came back: check the media connections now. */
+  recoverNow() {
+    if (this.down(this.pub) || this.down(this.sub)) this.recover()
+  }
+
+  /**
+   * The signalling socket reconnected and the server handed the call back.
+   * Re-sends a publish offer whose answer may have been lost on the dead socket.
+   */
+  resync() {
+    if (this.closed) return
+    if (this.pubBusy) {
+      this.pubBusy = false
+      this.pubPending = false
+      void this.negotiatePub()
+    }
+    this.recoverNow()
+  }
+
   // --- connection quality ---
 
   /**
@@ -419,6 +475,7 @@ export class VoiceSession {
     if (this.sub) return this.sub
     const pc = new RTCPeerConnection({ iceServers: this.ice })
     pc.onicecandidate = (e) => e.candidate && this.send('rtc.sub.candidate', e.candidate.toJSON())
+    pc.onconnectionstatechange = this.watch
     pc.ontrack = (e) => {
       const remote = e.streams[0]
       if (!remote) return
@@ -464,6 +521,7 @@ export class VoiceSession {
     if (this.closed) return
     this.closed = true
     clearInterval(this.qualityTimer)
+    clearTimeout(this.recoverTimer)
     Object.values(this.tracks).forEach((t) => t?.stop())
     this.tracks = {}
     this.micPipeline?.dispose()

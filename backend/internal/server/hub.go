@@ -15,6 +15,11 @@ import (
 	"discordia/internal/store"
 )
 
+// voiceGrace is how long a call outlives its websocket. Media flows over its own
+// connection, so a socket blip (Wi-Fi roaming, a proxy reload) must not end the
+// call: the browser reconnects and takes it back with "voice.resume".
+const voiceGrace = 30 * time.Second
+
 // Event is the envelope for every gateway message, in both directions.
 type Event struct {
 	T string          `json:"t"`
@@ -28,10 +33,15 @@ type Hub struct {
 
 	mu      sync.RWMutex
 	clients map[int64]map[*Client]struct{}
+
+	// voiceMu orders parking a call (its socket died) against taking it back.
+	voiceMu sync.Mutex
+	parked  map[*sfu.Participant]*time.Timer
+	grace   time.Duration
 }
 
 func NewHub(st *store.Store, sf *sfu.SFU, origins []string) *Hub {
-	h := &Hub{store: st, sfu: sf, origins: origins, clients: map[int64]map[*Client]struct{}{}}
+	h := &Hub{store: st, sfu: sf, origins: origins, clients: map[int64]map[*Client]struct{}{}, parked: map[*sfu.Participant]*time.Timer{}, grace: voiceGrace}
 	sf.OnState = func(groupID, channelID int64, users []sfu.VoiceUser) {
 		h.SendToGroup(groupID, "voice.state", map[string]any{"channel_id": channelID, "users": users})
 	}
@@ -83,17 +93,100 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, user store.User) {
 	c.readLoop(ctx)
 	cancel()
 
-	c.mu.Lock()
-	p := c.voice
-	c.voice = nil
-	c.mu.Unlock()
-	if p != nil {
-		h.sfu.Leave(p)
-	}
+	h.park(c)
 	if last := h.unregister(c); last {
 		h.presence(user.ID, false)
 	}
 	conn.CloseNow()
+}
+
+// park keeps the call of a client whose socket closed alive for voiceGrace.
+func (h *Hub) park(c *Client) {
+	h.voiceMu.Lock()
+	defer h.voiceMu.Unlock()
+	c.mu.Lock()
+	p := c.voice
+	c.voice = nil
+	c.mu.Unlock()
+	if p == nil {
+		return
+	}
+	p.SetSignal(func(t string, _ any) {
+		if t == "voice.left" {
+			h.unpark(p)
+		}
+	})
+	h.parked[p] = time.AfterFunc(h.grace, func() {
+		if h.unpark(p) {
+			h.sfu.Leave(p)
+		}
+	})
+}
+
+// unpark reports whether p was parked.
+func (h *Hub) unpark(p *sfu.Participant) bool {
+	h.voiceMu.Lock()
+	defer h.voiceMu.Unlock()
+	return h.unparkLocked(p)
+}
+
+func (h *Hub) unparkLocked(p *sfu.Participant) bool {
+	t, ok := h.parked[p]
+	if ok {
+		t.Stop()
+		delete(h.parked, p)
+	}
+	return ok
+}
+
+// resume hands the user's live call in channelID to c: a parked one, or one
+// still held by a socket the server hasn't noticed is dead yet.
+func (h *Hub) resume(c *Client, channelID int64) bool {
+	p := h.sfu.Participant(c.user.ID)
+	if p == nil || p.Room().ChannelID != channelID {
+		return false
+	}
+	h.voiceMu.Lock()
+	defer h.voiceMu.Unlock()
+	if h.sfu.Participant(c.user.ID) != p {
+		return false
+	}
+	h.unparkLocked(p)
+	h.mu.RLock()
+	for other := range h.clients[c.user.ID] {
+		if other == c {
+			continue
+		}
+		other.mu.Lock()
+		if other.voice == p {
+			other.voice = nil
+		}
+		other.mu.Unlock()
+	}
+	h.mu.RUnlock()
+	c.mu.Lock()
+	old := c.voice
+	c.voice = p
+	c.mu.Unlock()
+	if old != nil && old != p {
+		go h.sfu.Leave(old)
+	}
+	p.SetSignal(c.voiceSignal(p))
+	return true
+}
+
+// voiceSignal sends p's signalling to c and forgets p once it leaves.
+func (c *Client) voiceSignal(p *sfu.Participant) sfu.Signal {
+	return func(t string, d any) {
+		if t == "voice.left" {
+			c.mu.Lock()
+			if c.voice == p {
+				c.voice = nil
+			}
+			c.mu.Unlock()
+		}
+		c.emit(t, d)
+	}
 }
 
 func (h *Hub) register(c *Client) bool {
@@ -248,16 +341,7 @@ func (c *Client) handle(ev Event) {
 			h.sfu.Leave(old)
 		}
 		var p *sfu.Participant
-		signal := func(t string, d any) {
-			if t == "voice.left" {
-				c.mu.Lock()
-				if c.voice == p {
-					c.voice = nil
-				}
-				c.mu.Unlock()
-			}
-			c.emit(t, d)
-		}
+		signal := func(t string, d any) { c.voiceSignal(p)(t, d) }
 		p, err = h.sfu.Join(ch.GroupID, ch.ID, c.user.ID, signal)
 		if err != nil {
 			log.Printf("voice join: %v", err)
@@ -268,6 +352,32 @@ func (c *Client) handle(ev Event) {
 		c.voice = p
 		c.mu.Unlock()
 		c.emit("voice.joined", map[string]any{"channel_id": ch.ID, "group_id": ch.GroupID})
+
+	case "ping":
+		// App-level heartbeat: browsers can't see websocket pings, and a socket that
+		// died silently (sleep, network switch) only shows up as missing pongs.
+		c.emit("pong", nil)
+
+	case "voice.resume":
+		var d struct {
+			ChannelID int64 `json:"channel_id"`
+		}
+		if json.Unmarshal(ev.D, &d) != nil {
+			return
+		}
+		if h.resume(c, d.ChannelID) {
+			c.emit("voice.resumed", map[string]any{"channel_id": d.ChannelID})
+			if p := c.currentVoice(); p != nil {
+				p.Resync()
+			}
+		} else {
+			c.emit("voice.resume_failed", map[string]any{"channel_id": d.ChannelID})
+		}
+
+	case "rtc.sub.restart":
+		if p := c.currentVoice(); p != nil {
+			p.RestartSubICE()
+		}
 
 	case "voice.leave":
 		c.mu.Lock()

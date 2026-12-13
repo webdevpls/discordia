@@ -7,6 +7,7 @@ import { Rail } from './components/Rail'
 import { ScreenPicker } from './components/ScreenPicker'
 import { Sidebar } from './components/Sidebar'
 import { AudioSink, Stage } from './components/Stage'
+import { WhatsNew } from './components/WhatsNew'
 import { boot, useStore } from './store'
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
   return (
     <>
       {me ? <Shell /> : <Auth />}
+      {me && <WhatsNew />}
       <AudioSink />
       {screenPicker && <ScreenPicker />}
       {toast && (

@@ -23,5 +23,5 @@ COPY --from=server --chown=nonroot:nonroot /out/data /data
 COPY --from=web /web/dist /web
 ENV ADDR=:8080 DB_PATH=/data/discordia.db RTC_UDP_PORT=7882 STATIC_DIR=/web
 VOLUME /data
-EXPOSE 8080/tcp 7882/udp
+EXPOSE 8080/tcp 7882/udp 7882/tcp
 ENTRYPOINT ["/discordia"]

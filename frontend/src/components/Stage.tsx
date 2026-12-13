@@ -1,8 +1,8 @@
-import { Columns2, HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2, MonitorUp, PhoneOff, Rows2, SlidersHorizontal, Video, VideoOff, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Columns2, HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2, MonitorUp, PhoneOff, Rows2, SlidersHorizontal, Video, VideoOff, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import { streamKey } from '../lib/rtc'
 import type { Channel, VoiceUser } from '../lib/types'
-import { joinVoice, leaveVoice, setVideoWanted, setVolume, toggleCamera, toggleDeafen, toggleMute, toggleScreen, useStore } from '../store'
+import { joinVoice, leaveVoice, setVideoWanted, setVolume, toggleCamera, toggleDeafen, toggleMute, toast, toggleScreen, useStore } from '../store'
 import { Avatar } from './Avatar'
 
 type Tile = { id: string; user: VoiceUser; kind: 'user' | 'screen' }
@@ -330,6 +330,10 @@ function Controls() {
       </button>
       <button className={`ctrl ${v.screen ? 'on' : ''}`} title={v.screen ? 'Parar de compartilhar' : 'Compartilhar tela'} onClick={toggleScreen}>
         <MonitorUp size={20} />
+      </button>
+      <button className="ctrl soon" title="Efeitos sonoros (em breve)" aria-disabled onClick={() => toast('Efeitos sonoros chegam em breve!')}>
+        <AudioLines size={20} />
+        <span className="soon-badge">em breve</span>
       </button>
       <button className="ctrl leave" title="Sair da chamada" onClick={leaveVoice}>
         <PhoneOff size={20} />

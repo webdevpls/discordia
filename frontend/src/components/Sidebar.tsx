@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Hash,
   Headphones,
   HeadphoneOff,
@@ -220,6 +221,10 @@ function VoiceBar({ onOpen }: { onOpen: () => void }) {
         </button>
         <button className={`btn ghost ${voice.screen ? 'on' : ''}`} onClick={toggleScreen}>
           <MonitorUp size={15} /> Tela
+        </button>
+        <button className="btn ghost soon" title="Efeitos sonoros (em breve)" aria-disabled onClick={() => toast('Efeitos sonoros chegam em breve!')}>
+          <AudioLines size={15} />
+          <span className="soon-badge">em breve</span>
         </button>
       </div>
     </div>
