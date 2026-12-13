@@ -1363,3 +1363,6 @@ button {
     display: none !important;
   }
 }
+
+.signal { display: inline-flex; align-items: center; gap: 4px; }
+.signal .ping { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }

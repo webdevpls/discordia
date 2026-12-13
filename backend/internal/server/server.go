@@ -24,6 +24,7 @@ type Server struct {
 	hub       *Hub
 	mux       *http.ServeMux
 	loginLim  *limiter
+	ipLim     *limiter
 	signupLim *limiter
 	bootstrap string
 }
@@ -31,7 +32,7 @@ type Server struct {
 // New wires the routes. staticDir, if set, serves the built frontend (SPA).
 func New(st *store.Store, hub *Hub, staticDir string) *Server {
 	s := &Server{store: st, hub: hub, mux: http.NewServeMux(),
-		loginLim: newLimiter(5, 15*time.Minute), signupLim: newLimiter(10, time.Hour),
+		loginLim: newLimiter(5, 15*time.Minute), ipLim: newLimiter(20, 15*time.Minute), signupLim: newLimiter(10, time.Hour),
 		bootstrap: os.Getenv("BOOTSTRAP_INVITE")}
 	m := s.mux
 
@@ -214,8 +215,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &c) {
 		return
 	}
-	keys := []string{"ip:" + clientIP(r), "user:" + strings.ToLower(c.Username)}
-	if s.loginLim.blocked(keys...) {
+	ipKey, userKey := "ip:"+clientIP(r), "user:"+strings.ToLower(c.Username)
+	// Por usuário: 5 erros. Por IP: 20, porque várias pessoas da mesma casa saem pelo mesmo IP.
+	if s.loginLim.blocked(userKey) || s.ipLim.blocked(ipKey) {
 		fail(w, http.StatusTooManyRequests, "muitas tentativas, espere 15 minutos")
 		return
 	}
@@ -224,11 +226,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		hash = dummyHash // mesmo tempo de resposta para usuário inexistente
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(c.Password)) != nil || err != nil {
-		s.loginLim.fail(keys...)
+		s.loginLim.fail(userKey)
+		s.ipLim.fail(ipKey)
 		fail(w, http.StatusUnauthorized, "usuário ou senha incorretos")
 		return
 	}
-	s.loginLim.reset(keys[1])
+	s.loginLim.reset(userKey)
 	s.issueSession(w, u, http.StatusOK)
 }
 

@@ -182,6 +182,11 @@ function qualityTitle(q: Quality | null) {
   return parts.filter(Boolean).join(' · ') + hint
 }
 
+function pingText(q: Quality | null) {
+  if (!q || q.rtt === null) return '… ms'
+  return `${q.rtt < 1 ? '<1' : Math.round(q.rtt)} ms`
+}
+
 function VoiceBar({ onOpen }: { onOpen: () => void }) {
   const voice = useStore((s) => s.voice)
   const channel = useStore((s) => {
@@ -203,6 +208,7 @@ function VoiceBar({ onOpen }: { onOpen: () => void }) {
         </div>
         <span className={`signal q-${quality?.level ?? 'good'}`} title={qualityTitle(quality)}>
           <SignalIcon size={17} />
+          <span className="ping">{pingText(quality)}</span>
         </span>
         <button className="icon-btn" title="Desconectar" onClick={leaveVoice}>
           <PhoneOff size={17} />
