@@ -27,7 +27,7 @@ type Group struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	OwnerID    int64  `json:"owner_id"`
-	InviteCode string `json:"invite_code"`
+	InviteCode string `json:"-"`
 }
 
 type Channel struct {
@@ -100,7 +100,11 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if err := st.migrateInvites(); err != nil {
+		return nil, fmt.Errorf("migrate invites: %w", err)
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -145,7 +149,8 @@ func (s *Store) CreateSession(userID int64) (string, error) {
 
 func (s *Store) UserBySession(token string) (User, error) {
 	var u User
-	err := s.db.QueryRow(`SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`, token).Scan(&u.ID, &u.Username)
+	err := s.db.QueryRow(`SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.created_at > ?`,
+		token, now()-SessionTTL.Milliseconds()).Scan(&u.ID, &u.Username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -366,4 +371,34 @@ func (s *Store) Messages(channelID, before int64, limit int) ([]Message, error) 
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
+}
+
+// SessionTTL: depois disso o login precisa ser refeito.
+const SessionTTL = 30 * 24 * time.Hour
+
+func (s *Store) PurgeSessions() error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE created_at <= ?`, now()-SessionTTL.Milliseconds())
+	return err
+}
+
+func (s *Store) PasswordHash(userID int64) (string, error) {
+	var h string
+	err := s.db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&h)
+	return h, err
+}
+
+// SetPassword troca a senha e derruba as outras sessões do usuário.
+func (s *Store) SetPassword(userID int64, hash, keepToken string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND token != ?`, userID, keepToken); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

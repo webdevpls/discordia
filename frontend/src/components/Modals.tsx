@@ -1,7 +1,8 @@
 import { Check, Copy, Hash, Volume2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { ChannelKind, Group } from '../lib/types'
-import { createChannel, createGroup, joinGroup } from '../store'
+import { api } from '../lib/api'
+import { createChannel, createGroup, joinGroup, useStore } from '../store'
 import { Modal } from './Modal'
 
 function useSubmit(action: () => Promise<unknown>, onDone: () => void) {
@@ -43,7 +44,7 @@ export function AddGroupModal({ onClose }: { onClose: () => void }) {
           className="input"
           autoFocus
           key={mode}
-          placeholder={mode === 'create' ? 'Nome do grupo' : 'Código do convite'}
+          placeholder={mode === 'create' ? 'Nome do grupo' : 'Link do convite'}
           value={value}
           onChange={(e) => setValue(e.target.value)}
         />
@@ -94,10 +95,26 @@ export function CreateChannelModal({ groupId, kind: initialKind, onClose }: { gr
 }
 
 export function InviteModal({ group, onClose }: { group: Group; onClose: () => void }) {
+  const me = useStore((s) => s.me)
+  const [link, setLink] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const owner = me?.id === group.owner_id
+  const generate = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const { token } = await api<{ token: string }>('POST', `/groups/${group.id}/invites`, {})
+      setLink(`${location.origin}/?convite=${token}`)
+    } catch (err) {
+      setError((err as Error).message)
+    }
+    setBusy(false)
+  }
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(group.invite_code)
+      await navigator.clipboard.writeText(link)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {
@@ -107,14 +124,67 @@ export function InviteModal({ group, onClose }: { group: Group; onClose: () => v
   return (
     <Modal onClose={onClose}>
       <h3>Convidar para {group.name}</h3>
-      <p>Envie este código. Quem tiver ele pode entrar no grupo.</p>
-      <div className="code">
-        <input className="input" readOnly value={group.invite_code} onFocus={(e) => e.target.select()} />
-        <button className="btn" onClick={copy}>
-          {copied ? <Check size={16} /> : <Copy size={16} />}
-          {copied ? 'Copiado' : 'Copiar'}
-        </button>
-      </div>
+      {!owner ? (
+        <p>Só o dono do grupo pode convidar pessoas.</p>
+      ) : (
+        <>
+          <p>Cada link serve para uma pessoa só e vale por 7 dias. Quem abrir cria usuário e senha e já entra no grupo.</p>
+          {link ? (
+            <div className="code">
+              <input className="input" readOnly value={link} onFocus={(e) => e.target.select()} />
+              <button className="btn" onClick={copy}>
+                {copied ? <Check size={16} /> : <Copy size={16} />}
+                {copied ? 'Copiado' : 'Copiar'}
+              </button>
+            </div>
+          ) : null}
+          {error && <div className="error">{error}</div>}
+          <div className="actions">
+            <button className="btn" disabled={busy} onClick={generate}>
+              {link ? 'Gerar outro link' : 'Gerar link de convite'}
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
+  )
+}
+
+export function PasswordModal({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
+  const [done, setDone] = useState(false)
+  const { busy, error, submit } = useSubmit(async () => {
+    if (next !== again) throw new Error('As senhas novas não conferem.')
+    await api('POST', '/me/password', { current, new: next })
+    setDone(true)
+  }, () => {})
+  return (
+    <Modal onClose={onClose}>
+      <form onSubmit={submit} style={{ display: 'grid', gap: 14 }}>
+        <h3>Trocar senha</h3>
+        {done ? (
+          <p>Senha trocada. Os outros aparelhos onde você estava logado foram desconectados.</p>
+        ) : (
+          <>
+            <input className="input" type="password" autoFocus autoComplete="current-password" placeholder="Senha atual" value={current} onChange={(e) => setCurrent(e.target.value)} />
+            <input className="input" type="password" autoComplete="new-password" placeholder="Senha nova (mínimo 8)" value={next} onChange={(e) => setNext(e.target.value)} />
+            <input className="input" type="password" autoComplete="new-password" placeholder="Repita a senha nova" value={again} onChange={(e) => setAgain(e.target.value)} />
+            {error && <div className="error">{error}</div>}
+          </>
+        )}
+        <div className="actions">
+          <button type="button" className="btn ghost" onClick={onClose}>
+            {done ? 'Fechar' : 'Cancelar'}
+          </button>
+          {!done && (
+            <button className="btn" disabled={busy || !current || next.length < 8 || !again}>
+              Trocar
+            </button>
+          )}
+        </div>
+      </form>
     </Modal>
   )
 }

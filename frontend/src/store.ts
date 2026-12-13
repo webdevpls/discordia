@@ -162,8 +162,9 @@ export async function boot() {
   set({ booting: false })
 }
 
-export async function authenticate(mode: 'login' | 'register', username: string, password: string) {
-  const { token, user } = await api<{ token: string; user: User }>('POST', `/auth/${mode}`, { username, password })
+export async function authenticate(mode: 'login' | 'register', username: string, password: string, inviteCode = '') {
+  const body = mode === 'register' ? { username, password, invite_code: inviteCode } : { username, password }
+  const { token, user } = await api<{ token: string; user: User }>('POST', `/auth/${mode}`, body)
   setToken(token)
   const { groups } = await api<{ groups: Group[] }>('GET', '/me')
   await enter(user, groups)

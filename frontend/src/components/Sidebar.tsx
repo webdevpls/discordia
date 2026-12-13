@@ -2,6 +2,7 @@ import {
   Hash,
   Headphones,
   HeadphoneOff,
+  KeyRound,
   LogOut,
   Mic,
   MicOff,
@@ -35,7 +36,7 @@ import {
 } from '../store'
 import { Avatar } from './Avatar'
 import { DeviceMenu } from './DeviceMenu'
-import { CreateChannelModal, InviteModal } from './Modals'
+import { CreateChannelModal, InviteModal, PasswordModal } from './Modals'
 
 export function Sidebar({ onOpen }: { onOpen: () => void }) {
   const groupId = useStore((s) => s.activeGroupId)
@@ -224,6 +225,7 @@ function MePanel() {
   const voice = useStore((s) => s.voice)
   const connected = useStore((s) => s.connected)
   const [menu, setMenu] = useState<'audioinput' | 'audiooutput' | null>(null)
+  const [pwd, setPwd] = useState(false)
   const toggleMenu = (kind: 'audioinput' | 'audiooutput') => setMenu((m) => (m === kind ? null : kind))
   if (!me) return null
   return (
@@ -249,6 +251,10 @@ function MePanel() {
           <ChevronUp size={13} />
         </button>
       </div>
+      <button className="icon-btn" title="Trocar senha" onClick={() => setPwd(true)}>
+        <KeyRound size={16} />
+      </button>
+      {pwd && <PasswordModal onClose={() => setPwd(false)} />}
       <button className="icon-btn" title="Sair" onClick={logout}>
         <LogOut size={16} />
       </button>

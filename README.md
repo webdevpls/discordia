@@ -86,6 +86,8 @@ docker compose up -d
 
 Pronto: abra `https://seu-dominio`. O [Caddy](https://caddyserver.com) emite o certificado HTTPS sozinho.
 
+**Primeiro acesso:** o cadastro é só por convite. Coloque um `BOOTSTRAP_INVITE` no `.env` e abra `https://seu-dominio/?convite=<esse código>` para criar o primeiro usuário. Depois disso, o dono de cada grupo gera links de convite de uso único (valem 7 dias) no botão de convidar.
+
 **Libere no firewall:** `80/tcp`, `443/tcp`, `443/udp` e **`7882/udp`**. Sem a 7882 a chamada conecta, mas não passa áudio nem vídeo.
 
 > **Sem domínio?** Use `<ip-com-hifens>.sslip.io` (por exemplo `203-0-113-10.sslip.io`), que funciona com HTTPS de verdade.
@@ -170,7 +172,10 @@ Detalhes, metodologia e números do navegador em [docs/PERF.md](docs/PERF.md).
 ## Privacidade e segurança
 
 - Sem telemetria, sem rastreamento, sem serviços de terceiros. O único externo é o STUN do Google, usado só para descobrir o IP público na chamada, e ele pode ser trocado em `RTC_ICE_SERVERS`.
-- Senhas são guardadas com bcrypt.
+- Senhas são guardadas com bcrypt (mínimo de 8 caracteres) e podem ser trocadas no painel do usuário.
+- Cadastro só com link de convite de uso único, gerado pelo dono do grupo. O banco guarda só o hash do token.
+- Login bloqueado por 15 minutos depois de 5 erros (por IP e por usuário). Cadastro e convites também têm limite por IP.
+- Sessões expiram em 30 dias. Trocar a senha desconecta os outros aparelhos.
 - A mídia é criptografada entre o navegador e o servidor (DTLS-SRTP), mas **não é de ponta a ponta**: o servidor repassa os pacotes e, em tese, poderia acessá-los. Hospede num servidor em que você confia.
 - Encontrou uma falha? Veja [SECURITY.md](SECURITY.md).
 

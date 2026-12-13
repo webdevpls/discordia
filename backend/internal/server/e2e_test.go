@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,7 @@ func TestVoiceForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := NewHub(st, sf, []string{"*"})
+	t.Setenv("BOOTSTRAP_INVITE", "boot")
 	ts := httptest.NewServer(New(st, hub, ""))
 	defer ts.Close()
 
@@ -97,11 +99,14 @@ func TestVoiceForwarding(t *testing.T) {
 		User  store.User `json:"user"`
 	}
 	var a, b auth
-	post(t, ts.URL+"/api/auth/register", "", map[string]string{"username": "alice", "password": "secret1"}, &a)
-	post(t, ts.URL+"/api/auth/register", "", map[string]string{"username": "bob", "password": "secret1"}, &b)
+	post(t, ts.URL+"/api/auth/register", "", map[string]string{"username": "alice", "password": "secret12", "invite_code": "boot"}, &a)
 	var g store.Group
 	post(t, ts.URL+"/api/groups", a.Token, map[string]string{"name": "Teste"}, &g)
-	post(t, ts.URL+"/api/groups/join", b.Token, map[string]string{"invite_code": g.InviteCode}, nil)
+	var inv struct {
+		Token string `json:"token"`
+	}
+	post(t, ts.URL+"/api/groups/"+strconv.FormatInt(g.ID, 10)+"/invites", a.Token, map[string]string{}, &inv)
+	post(t, ts.URL+"/api/auth/register", "", map[string]string{"username": "bob", "password": "secret12", "invite_code": inv.Token}, &b)
 	chans, _ := st.Channels(g.ID)
 	var voiceID int64
 	for _, c := range chans {
