@@ -5,7 +5,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 /** Sugerido na primeira abertura; cada pessoa pode usar o próprio servidor. */
-const DEFAULT_SERVER = 'https://discordia.visionstds.com.br'
+const DEFAULT_SERVER = 'https://discordia.nerifilho.com.br'
+/** Servidores desativados: quem tinha um deles salvo passa para o padrão. */
+const RETIRED_SERVERS = ['discordia.visionstds.com.br']
 const SETUP_PAGE = path.join(__dirname, 'ui', 'index.html')
 
 // Som do sistema junto com a tela. No Windows é nativo; no macOS 13+ vem do
@@ -46,7 +48,8 @@ function parseServer(input) {
 
 function savedServer() {
   try {
-    return parseServer(process.env.DISCORDIA_URL || fs.readFileSync(configFile(), 'utf8'))
+    const url = parseServer(process.env.DISCORDIA_URL || fs.readFileSync(configFile(), 'utf8'))
+    return RETIRED_SERVERS.includes(url.hostname) ? new URL(DEFAULT_SERVER) : url
   } catch {
     return null
   }
