@@ -100,7 +100,7 @@ export function InviteModal({ group, onClose }: { group: Group; onClose: () => v
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
-  const owner = me?.id === group.owner_id
+  const owner = me?.id === group.owner_id || !!group.admins?.includes(me?.id ?? -1)
   const generate = async () => {
     setBusy(true)
     setError('')
@@ -125,7 +125,7 @@ export function InviteModal({ group, onClose }: { group: Group; onClose: () => v
     <Modal onClose={onClose}>
       <h3>Convidar para {group.name}</h3>
       {!owner ? (
-        <p>Só o dono do grupo pode convidar pessoas.</p>
+        <p>Só o dono ou os admins do grupo podem convidar pessoas.</p>
       ) : (
         <>
           <p>Cada link serve para uma pessoa só e vale por 7 dias. Quem abrir cria usuário e senha e já entra no grupo.</p>

@@ -24,10 +24,11 @@ type User struct {
 }
 
 type Group struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	OwnerID    int64  `json:"owner_id"`
-	InviteCode string `json:"-"`
+	ID         int64   `json:"id"`
+	Name       string  `json:"name"`
+	OwnerID    int64   `json:"owner_id"`
+	InviteCode string  `json:"-"`
+	Admins     []int64 `json:"admins"`
 }
 
 type Channel struct {
@@ -103,6 +104,9 @@ func Open(path string) (*Store, error) {
 	st := &Store{db: db}
 	if err := st.migrateInvites(); err != nil {
 		return nil, fmt.Errorf("migrate invites: %w", err)
+	}
+	if err := st.migrateRoles(); err != nil {
+		return nil, fmt.Errorf("migrate roles: %w", err)
 	}
 	return st, nil
 }
@@ -192,6 +196,9 @@ func (s *Store) Group(id int64) (Group, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrNotFound
 	}
+	if err == nil {
+		g.Admins = s.admins(g.ID)
+	}
 	return g, err
 }
 
@@ -218,7 +225,13 @@ func (s *Store) GroupsForUser(userID int64) ([]Group, error) {
 		}
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Admins = s.admins(out[i].ID)
+	}
+	return out, nil
 }
 
 // AddMember reports whether the user was newly added.

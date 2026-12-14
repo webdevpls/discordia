@@ -51,6 +51,7 @@ func New(st *store.Store, hub *Hub, staticDir string) *Server {
 	m.HandleFunc("POST /api/groups/join", s.auth(s.joinGroup))
 	m.HandleFunc("POST /api/groups/{id}/invites", s.auth(s.createInvite))
 	m.HandleFunc("GET /api/invites/{token}", s.inviteInfo)
+	m.HandleFunc("POST /api/groups/{id}/admins", s.auth(s.setAdmin))
 	m.HandleFunc("GET /api/groups/{id}", s.auth(s.getGroup))
 	m.HandleFunc("DELETE /api/groups/{id}/members/me", s.auth(s.leaveGroup))
 	m.HandleFunc("POST /api/groups/{id}/channels", s.auth(s.createChannel))
@@ -357,8 +358,8 @@ func (s *Server) createChannel(w http.ResponseWriter, r *http.Request, u store.U
 	if !ok {
 		return
 	}
-	if g.OwnerID != u.ID {
-		fail(w, http.StatusForbidden, "apenas o dono pode criar canais")
+	if !s.store.CanManage(g, u.ID) {
+		fail(w, http.StatusForbidden, "apenas o dono ou admins podem criar canais")
 		return
 	}
 	var body struct {
@@ -401,8 +402,8 @@ func (s *Server) deleteChannel(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	g, err := s.store.Group(ch.GroupID)
-	if err != nil || g.OwnerID != u.ID {
-		fail(w, http.StatusForbidden, "apenas o dono pode apagar canais")
+	if err != nil || !s.store.CanManage(g, u.ID) {
+		fail(w, http.StatusForbidden, "apenas o dono ou admins podem apagar canais")
 		return
 	}
 	if err := s.store.DeleteChannel(ch.ID); err != nil {
@@ -491,8 +492,8 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request, u store.Us
 	if !ok {
 		return
 	}
-	if g.OwnerID != u.ID {
-		fail(w, http.StatusForbidden, "só o dono do grupo pode convidar")
+	if !s.store.CanManage(g, u.ID) {
+		fail(w, http.StatusForbidden, "só o dono ou admins do grupo podem convidar")
 		return
 	}
 	token, exp, err := s.store.CreateInvite(g.ID, u.ID, 7*24*time.Hour)
@@ -549,6 +550,37 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u store.
 	nh, err := bcrypt.GenerateFromPassword([]byte(body.New), 12)
 	if err != nil || s.store.SetPassword(u.ID, string(nh), bearer(r)) != nil {
 		fail(w, http.StatusInternalServerError, "erro interno")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setAdmin: só o dono promove ou rebaixa admins.
+func (s *Server) setAdmin(w http.ResponseWriter, r *http.Request, u store.User) {
+	g, ok := s.memberGroup(w, pathID(r), u)
+	if !ok {
+		return
+	}
+	if g.OwnerID != u.ID {
+		fail(w, http.StatusForbidden, "só o dono do grupo define admins")
+		return
+	}
+	var body struct {
+		UserID int64 `json:"user_id"`
+		Admin  bool  `json:"admin"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.UserID == g.OwnerID {
+		fail(w, http.StatusBadRequest, "o dono já tem todos os poderes")
+		return
+	}
+	if done, err := s.store.SetAdmin(g.ID, body.UserID, body.Admin); err != nil {
+		fail(w, http.StatusInternalServerError, "erro interno")
+		return
+	} else if !done {
+		fail(w, http.StatusNotFound, "essa pessoa não está no grupo")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

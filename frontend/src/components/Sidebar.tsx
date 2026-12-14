@@ -47,7 +47,8 @@ export function Sidebar({ onOpen }: { onOpen: () => void }) {
   const [creating, setCreating] = useState<ChannelKind | null>(null)
   const [inviting, setInviting] = useState(false)
 
-  const owner = !!group && group.owner_id === me?.id
+  const isOwner = !!group && group.owner_id === me?.id
+  const owner = !!group && (group.owner_id === me?.id || !!group.admins?.includes(me?.id ?? -1))
   const text = detail?.channels.filter((c) => c.kind === 'text') ?? []
   const voice = detail?.channels.filter((c) => c.kind === 'voice') ?? []
 
@@ -74,7 +75,7 @@ export function Sidebar({ onOpen }: { onOpen: () => void }) {
             <button className="icon-btn" title="Convidar pessoas" onClick={() => setInviting(true)}>
               <UserPlus size={17} />
             </button>
-            {!owner && (
+            {!isOwner && (
               <button className="icon-btn" title="Sair do grupo" onClick={leave}>
                 <LogOut size={16} />
               </button>

@@ -173,7 +173,7 @@ Detalhes, metodologia e números do navegador em [docs/PERF.md](docs/PERF.md).
 
 - Sem telemetria, sem rastreamento, sem serviços de terceiros. O único externo é o STUN do Google, usado só para descobrir o IP público na chamada, e ele pode ser trocado em `RTC_ICE_SERVERS`.
 - Senhas são guardadas com bcrypt (mínimo de 8 caracteres) e podem ser trocadas no painel do usuário.
-- Cadastro só com link de convite de uso único, gerado pelo dono do grupo. O banco guarda só o hash do token.
+- Cadastro só com link de convite de uso único, gerado pelo dono ou por um admin do grupo (o dono promove admins por `POST /api/groups/{id}/admins`). O banco guarda só o hash do token.
 - Login bloqueado por 15 minutos depois de 5 erros (por IP e por usuário). Cadastro e convites também têm limite por IP.
 - Sessões expiram em 30 dias. Trocar a senha desconecta os outros aparelhos.
 - A mídia é criptografada entre o navegador e o servidor (DTLS-SRTP), mas **não é de ponta a ponta**: o servidor repassa os pacotes e, em tese, poderia acessá-los. Hospede num servidor em que você confia.
@@ -183,7 +183,7 @@ Detalhes, metodologia e números do navegador em [docs/PERF.md](docs/PERF.md).
 
 - **Simulcast:** hoje cada vídeo é enviado numa qualidade só. Se a internet fraca for a de quem recebe, o app avisa mas não consegue reduzir o vídeo só para essa pessoa.
 - **TURN:** em redes corporativas muito restritas a chamada pode não conectar sem um servidor TURN (por exemplo [coturn](https://github.com/coturn/coturn)) em `RTC_ICE_SERVERS`.
-- Ainda não tem: mensagens diretas, envio de arquivos, cargos e permissões, edição de mensagens e apps nativos.
+- Ainda não tem: mensagens diretas, envio de arquivos, cargos além de dono e admin, edição de mensagens e apps nativos.
 
 Quer ajudar com algum desses? Veja abaixo.
 

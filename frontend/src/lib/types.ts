@@ -1,7 +1,7 @@
 export type User = { id: number; username: string }
 export type Member = User & { online: boolean }
 
-export type Group = { id: number; name: string; owner_id: number; invite_code: string }
+export type Group = { id: number; name: string; owner_id: number; admins?: number[] }
 
 export type ChannelKind = 'text' | 'voice'
 export type Channel = { id: number; group_id: number; name: string; kind: ChannelKind }
